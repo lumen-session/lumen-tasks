@@ -35,6 +35,16 @@ class Procs(unittest.TestCase):
         p.wait()
         self.assertEqual(procs.send(p.pid), "it is gone already")
 
+    def test_a_number_taken_by_another_process_is_not_signalled(self):
+        p = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(p.kill)
+        seen = procs.snapshot()[p.pid]
+        self.assertEqual(procs.send(p.pid, signal.SIGKILL, seen.start - 1), "it is gone already")
+        time.sleep(0.2)
+        self.assertIsNone(p.poll())
+        self.assertIs(procs.send(p.pid, signal.SIGTERM, seen.start), True)
+        self.assertEqual(p.wait(5), -signal.SIGTERM)
+
     def test_sizes_and_totals(self):
         self.assertEqual(procs.memory_text(512), "512 B")
         self.assertEqual(procs.memory_text(1536), "1.5 KiB")

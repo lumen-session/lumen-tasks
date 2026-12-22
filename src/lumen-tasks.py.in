@@ -105,10 +105,12 @@ class Tasks(Gtk.Window):
         now = procs.snapshot()
         t = time.monotonic()
         procs.with_cpu(now, self.before, t - self.seen)
+        # a number that is another process now gets a row of its own, not selected
+        reused = {pid for pid, p in now.items() if pid in self.before and self.before[pid].start != p.start}
         self.before, self.seen = now, t
         me = procs.os.getuid()
         shown = {pid: p for pid, p in now.items() if self.everyone or p.uid == me}
-        for pid in [p for p in self.rows if p not in shown]:
+        for pid in [p for p in self.rows if p not in shown or p in reused]:
             it = self.rows.pop(pid)
             self.store.remove(it)
         for pid, p in shown.items():
@@ -130,10 +132,11 @@ class Tasks(Gtk.Window):
 
     def _send(self, sig):
         for pid in self.selected():
-            result = procs.send(pid, sig)
+            shown = self.before.get(pid)
+            result = procs.send(pid, sig, shown.start) if shown else "it is gone already"
             if result is not True:
                 self.status.set_text(_("Process %(pid)d: %(why)s") % {"pid": pid, "why": _(result)})
-        GLib.timeout_add(400, self.refresh)
+        GLib.timeout_add(400, lambda: self.refresh() and False)    # once: the two-second look goes on
 
 
 def main():

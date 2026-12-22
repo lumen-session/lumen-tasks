@@ -16,6 +16,7 @@ ok() { n=$((n + 1)); if [ "$1" = 0 ]; then echo "ok $n - $2"; else fails=$((fail
 until_() { local i; for i in $(seq 60); do "$@" && return 0; sleep 0.1; done; return 1; }
 Xvfb "$DISPLAY" -screen 0 1000x700x24 -nolisten tcp >/dev/null 2>&1 &
 for i in $(seq 50); do xprop -root >/dev/null 2>&1 && break; sleep 0.1; done
+python3 -B -W ignore::DeprecationWarning "$HERE/window_test.py" "$PREFIX/bin/lumen-tasks"; ok $? "the window's own tests"
 lumen-tasks 2>"$WORK/err" &
 until_ xdotool search --onlyvisible --name 'Administrador de tareas|Task Manager' >/dev/null; ok $? "the window opens"
 W=$(xdotool search --onlyvisible --name 'Administrador de tareas|Task Manager' | head -1)
