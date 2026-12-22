@@ -6,9 +6,10 @@ TICKS = os.sysconf("SC_CLK_TCK")
 
 
 class Proc:
-    def __init__(self, pid, name, user, uid, cpu_time, memory, command, state):
+    def __init__(self, pid, name, user, uid, cpu_time, memory, command, state, start):
         self.pid, self.name, self.user, self.uid = pid, name, user, uid
         self.cpu_time, self.memory, self.command, self.state = cpu_time, memory, command, state
+        self.start = start      # when it began: with the number, which process it is
         self.cpu = 0.0          # percent of one processor since the last look
 
 
@@ -45,7 +46,7 @@ def snapshot():
                 users[uid] = str(uid)
         command = _read("/proc/%s/cmdline" % entry).replace(b"\0", b" ").decode("utf-8", "replace").strip()
         out[int(entry)] = Proc(int(entry), name, users[uid], uid, (utime + stime) / TICKS, rss, command or "[%s]" % name,
-                               fields[0])
+                               fields[0], int(fields[19]))
     return out
 
 
@@ -65,10 +66,22 @@ def memory_text(n):
         n /= 1024
 
 
-def send(pid, sig=signal.SIGTERM):
-    """True if the signal was sent, else the reason, as text."""
+def _start(pid):
+    fields = _read("/proc/%d/stat" % pid).rpartition(b")")[2].split()
+    return int(fields[19]) if len(fields) > 19 else None
+
+
+def send(pid, sig=signal.SIGTERM, start=None):
+    """True if the signal was sent, else the reason, as text. With start, only to the process that began then: its
+    number may be another's by now."""
     try:
-        os.kill(pid, sig)
+        fd = os.pidfd_open(pid)         # holds on to the one process while it is looked at
+        try:
+            if start is not None and _start(pid) != start:
+                return "it is gone already"
+            signal.pidfd_send_signal(fd, sig)
+        finally:
+            os.close(fd)
         return True
     except ProcessLookupError:
         return "it is gone already"
