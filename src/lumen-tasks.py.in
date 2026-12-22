@@ -133,7 +133,7 @@ class Tasks(Gtk.Window):
             result = procs.send(pid, sig)
             if result is not True:
                 self.status.set_text(_("Process %(pid)d: %(why)s") % {"pid": pid, "why": _(result)})
-        GLib.timeout_add(400, self.refresh)
+        GLib.timeout_add(400, lambda: self.refresh() and False)    # once: the two-second look goes on
 
 
 def main():
