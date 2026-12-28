@@ -45,6 +45,17 @@ class Procs(unittest.TestCase):
         self.assertIs(procs.send(p.pid, signal.SIGTERM, seen.start), True)
         self.assertEqual(p.wait(5), -signal.SIGTERM)
 
+    def test_one_that_ended_is_not_there_even_before_its_parent_looks(self):
+        p = subprocess.Popen(["sleep", "30"])
+        start = procs.snapshot()[p.pid].start
+        self.assertTrue(procs.there(p.pid, start))
+        self.assertFalse(procs.there(p.pid, start - 1))
+        p.kill()
+        time.sleep(0.2)
+        self.assertFalse(procs.there(p.pid, start))     # a zombie still
+        p.wait()
+        self.assertFalse(procs.there(p.pid, start))
+
     def test_sizes_and_totals(self):
         self.assertEqual(procs.memory_text(512), "512 B")
         self.assertEqual(procs.memory_text(1536), "1.5 KiB")
