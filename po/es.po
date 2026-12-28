@@ -71,3 +71,15 @@ msgstr "ya no existe"
 
 msgid "it is not yours"
 msgstr "no es tuyo"
+
+msgid "Asked %s to end…"
+msgstr "Se pidió a %s que termine…"
+
+msgid "Killing %s…"
+msgstr "Matando %s…"
+
+msgid "%s does not answer: use Kill"
+msgstr "%s no responde: usa Matar"
+
+msgid "%s is still there: the system does not let go of it"
+msgstr "%s sigue ahí: el sistema no lo suelta"

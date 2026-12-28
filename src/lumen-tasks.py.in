@@ -12,6 +12,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 import lumen_procs as procs
+from lumen_busy import pressed
 from lumen_theme import theme
 
 _ = gettext.translation("@domain@", "@localedir@", fallback=True).gettext
@@ -23,7 +24,11 @@ CSS = """
 .tasks entry, .tasks .status { background: alpha(%(fg)s,.07); color: %(fg)s; border: none; border-radius: 8px; }
 .tasks button { background: alpha(%(fg)s,.08); color: %(fg)s; border: none; border-radius: 8px; padding: 4px 12px; }
 .tasks button.destructive { background: alpha(#e5484d,.85); color: white; }
+.tasks button:disabled { opacity: .45; }
 """
+PATIENCE = 3.0      # seconds a process has to end before it is said that it does not
+DIM = Pango.AttrList()
+DIM.insert(Pango.attr_foreground_alpha_new(65535 * 45 // 100))
 COLUMNS = ((_("Name"), 1, False), (_("User"), 2, False), (_("PID"), 0, True), (_("CPU %"), 3, True),
            (_("Memory"), 4, True), (_("Command"), 6, False))
 
@@ -36,8 +41,10 @@ class Tasks(Gtk.Window):
         self.get_style_context().add_class("tasks")
         self.before, self.seen = {}, 0.0
         self.everyone = False
-        # pid, name, user, cpu, memory, memory text, command
-        self.store = Gtk.ListStore(int, str, str, float, float, str, str)
+        self.asked = {}         # pid: (when it began, its name, the signal, until when it is waited for)
+        self.told = 0.0         # until when what the status line says stays
+        # pid, name, user, cpu, memory, memory text, command, how it is written: DIM while it is asked to end
+        self.store = Gtk.ListStore(int, str, str, float, float, str, str, Pango.AttrList)
         self.filter = self.store.filter_new()
         self.filter.set_visible_func(self._visible)
         self.sorted = Gtk.TreeModelSort(model=self.filter)
@@ -47,7 +54,7 @@ class Tasks(Gtk.Window):
         for title, col, number in COLUMNS:
             render = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END if col == 6 else Pango.EllipsizeMode.NONE,
                                           xalign=1.0 if number else 0.0)
-            column = Gtk.TreeViewColumn(title, render, text=5 if col == 4 else col)
+            column = Gtk.TreeViewColumn(title, render, text=5 if col == 4 else col, attributes=7)
             if col == 3:
                 column.set_cell_data_func(render, lambda c, r, m, i, d=None: r.set_property("text", "%.1f" % m[i][3]))
             column.set_sort_column_id(col)
@@ -64,7 +71,10 @@ class Tasks(Gtk.Window):
         kill = Gtk.Button(label=_("Kill"))
         kill.get_style_context().add_class("destructive")
         kill.connect("clicked", lambda *_: self._send(signal.SIGKILL))
-        self.status = Gtk.Label(xalign=0)
+        for button in (end, kill):
+            button.set_sensitive(False)
+            self.view.get_selection().connect("changed", lambda s, b: b.set_sensitive(s.count_selected_rows()), button)
+        self.status = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         top = Gtk.Box(spacing=8, margin=8)
         top.pack_start(self.search, True, True, 0)
         top.pack_start(self.mine, False, False, 0)
@@ -110,6 +120,7 @@ class Tasks(Gtk.Window):
         self.before, self.seen = now, t
         me = procs.os.getuid()
         shown = {pid: p for pid, p in now.items() if self.everyone or p.uid == me}
+        chosen = self.selected()
         for pid in [p for p in self.rows if p not in shown or p in reused]:
             it = self.rows.pop(pid)
             self.store.remove(it)
@@ -119,7 +130,11 @@ class Tasks(Gtk.Window):
                 it = self.rows[pid]
                 self.store.set(it, list(range(7)), row)
             else:
-                self.rows[pid] = self.store.append(row)
+                self.rows[pid] = self.store.append(row + (DIM if pid in self.asked else None,))
+        if self.selected() != chosen:       # GTK chose the next one, that a second click would end
+            self.view.get_selection().unselect_all()
+        if t < self.told:
+            return True
         used, total, load = procs.totals()
         self.status.set_text(_("%(n)d processes   Memory %(used)s of %(total)s   Load %(load).2f   Up %(up)s") % {
             "n": len(now), "used": procs.memory_text(used), "total": procs.memory_text(total), "load": load,
@@ -130,13 +145,45 @@ class Tasks(Gtk.Window):
         model, paths = self.view.get_selection().get_selected_rows()
         return [model[p][0] for p in paths]
 
+    def tell(self, text, seconds):
+        """text in the status line, for that long, instead of the totals."""
+        self.status.set_text(text)
+        self.told = time.monotonic() + seconds
+
     def _send(self, sig):
         for pid in self.selected():
             shown = self.before.get(pid)
             result = procs.send(pid, sig, shown.start) if shown else "it is gone already"
             if result is not True:
-                self.status.set_text(_("Process %(pid)d: %(why)s") % {"pid": pid, "why": _(result)})
-        GLib.timeout_add(400, lambda: self.refresh() and False)    # once: the two-second look goes on
+                self.tell(_("Process %(pid)d: %(why)s") % {"pid": pid, "why": _(result)}, 5)
+                self.refresh()
+                continue
+            if not self.asked:
+                GLib.timeout_add(100, self._follow)
+            self.asked[pid] = (shown.start, shown.name, sig, time.monotonic() + PATIENCE)
+            self._write(pid, DIM)
+            self.tell((_("Killing %s…") if sig == signal.SIGKILL else _("Asked %s to end…")) % shown.name, PATIENCE + 1)
+
+    def _write(self, pid, how):
+        if pid in self.rows:
+            self.store[self.rows[pid]][7] = how
+
+    def _follow(self):
+        """What became of those asked to end."""
+        gone = [pid for pid, (start, *_rest) in self.asked.items() if not procs.there(pid, start)]
+        for pid in gone:
+            del self.asked[pid]
+        for pid, (_start, name, sig, until) in list(self.asked.items()):
+            if time.monotonic() > until:
+                del self.asked[pid]
+                self._write(pid, None)
+                self.tell((_("%s is still there: the system does not let go of it") if sig == signal.SIGKILL else
+                           _("%s does not answer: use Kill")) % name, 10)
+        if gone:
+            if not self.asked:
+                self.told = 0.0
+            self.refresh()
+        return bool(self.asked)
 
 
 def main():
@@ -145,7 +192,7 @@ def main():
         return 0
     GLib.set_prgname("lumen-tasks")
     css = Gtk.CssProvider()
-    css.load_from_data((CSS % theme()).encode())
+    css.load_from_data((CSS % theme() + pressed(".tasks")).encode())
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     Tasks()
     Gtk.main()
